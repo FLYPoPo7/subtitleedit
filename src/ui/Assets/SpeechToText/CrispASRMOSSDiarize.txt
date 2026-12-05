@@ -1,5 +1,7 @@
 🎙️ MOSS-Transcribe-Diarize
 
 Type: Whisper encoder + Qwen3-0.6B LM decoder (0.9B total) — joint ASR + speaker diarization
-Focus: 🎯 English and Chinese — timestamped, speaker-labelled transcripts in a single pass
+Focus: 🎯 Multilingual, including English, Chinese and Japanese — timestamped, speaker-labelled transcripts in a single pass
+Language: speech language is detected automatically by the model; the language selection controls subtitle text processing.
+Timing: the built-in aligner preserves MOSS timestamps. Selecting an external aligner explicitly replaces them with that aligner's timings.
 Extras: each line is prefixed with its speaker, e.g. "(Speaker 1) Hello there."

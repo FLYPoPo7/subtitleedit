@@ -1,4 +1,4 @@
-﻿using Avalonia.Controls;
+using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -3191,6 +3191,34 @@ public partial class SpeechToTextViewModel : ObservableObject
         return doDetectSpeakers && engine is ICrispAsrEngine and not CrispAsrMossDiarize;
     }
 
+    internal static string BuildCrispAsrAlignerArguments(ICrispAsrEngine engine, string modelPath)
+    {
+        // For native-timing backends (including MOSS), -am alone never overrides their timings.
+        // An explicitly selected external aligner must opt into that override (CrispASR #62).
+        var forceAligner = engine.HasNativeTimestamps ? " --force-aligner" : string.Empty;
+        return $" -am \"{modelPath}\"{forceAligner}";
+    }
+
+    internal static string BuildCrispAsrLanguageArguments(ICrispAsrEngine engine, string? languageCode)
+    {
+        var code = languageCode ?? engine.DefaultLanguage;
+        if (engine.BackendName == "moss-diarize")
+        {
+            // Omitting -l still defaults the CLI to "auto", which otherwise starts an
+            // unnecessary external LID download before MOSS can recognize speech itself.
+            return "--lid-backend off ";
+        }
+
+        if (engine.BackendName == "index-echo")
+        {
+            return $"--target-lang {code} ";
+        }
+
+        var arguments = engine.IncludeLanguage || code == "auto" ? $"-l {code} " : string.Empty;
+        // Allow required LID dependencies to download without asking a hidden console for input.
+        return code == "auto" ? arguments + "--auto-download " : arguments;
+    }
+
     /// <summary>
     /// Makes sure the diarization model is on disk and the installed CrispASR knows about it - an
     /// older one aborts on "--diarize-model" before transcribing anything.
@@ -4553,7 +4581,7 @@ public partial class SpeechToTextViewModel : ObservableObject
     /// stdout/stderr to <paramref name="dataReceivedHandler"/> when one is given.
     /// The working directory is the executable's folder.
     /// </summary>
-    private static Process StartEngineProcess(
+    internal static Process StartEngineProcess(
         string executable,
         string arguments,
         DataReceivedEventHandler? dataReceivedHandler,
@@ -4585,6 +4613,13 @@ public partial class SpeechToTextViewModel : ObservableObject
 #pragma warning disable CA1416
         p.Start();
 #pragma warning restore CA1416
+
+        if (p.StartInfo.RedirectStandardInput)
+        {
+            // The GUI has no input console. EOF prevents an unexpected, unterminated
+            // "Download now? [Y/n]" prompt from waiting forever and hiding in the line reader.
+            p.StandardInput.Close();
+        }
 
         if (dataReceivedHandler != null)
         {
@@ -4803,25 +4838,7 @@ public partial class SpeechToTextViewModel : ObservableObject
             var crispArgs = crispAsrEngine.CommandLineParameter;
             var crispModel = crispAsrEngine.GetModelForCmdLine(model);
             var langCode = SelectedLanguage?.Code ?? crispAsrEngine.DefaultLanguage;
-            var langPart = crispAsrEngine.IncludeLanguage || langCode == "auto"
-                ? $"-l {langCode} "
-                : string.Empty;
-            if (langCode == "auto")
-            {
-                // Backends without their own language detection run an external LID model
-                // (whisper-tiny, ~75 MB). Since CrispASR v0.8.50 (#570) a missing one is only
-                // fetched with --auto-download or after a [Y/n] prompt on a TTY; otherwise LID is
-                // skipped and the run silently falls back to English. SE's stdin is not
-                // redirected, so the prompt could also hang the run. -m is always an existing
-                // file here, so this only fetches the LID model - as every earlier release did.
-                langPart += "--auto-download ";
-            }
-
-            if (crispAsrEngine is CrispAsrIndexEcho)
-            {
-                // A speech translation model: the language list is the target, the source is Chinese.
-                langPart = $"--target-lang {langCode} ";
-            }
+            var langPart = BuildCrispAsrLanguageArguments(crispAsrEngine, langCode);
 
             var alignerPart = string.Empty;
             var selectedAligner = SelectedForcedAligner ?? ForcedAlignerOption.BuiltIn();
@@ -4830,7 +4847,7 @@ public partial class SpeechToTextViewModel : ObservableObject
                 var explicitAlignerPath = GetForcedAlignerPath(crispAsrEngine, selectedAligner);
                 if (!string.IsNullOrEmpty(explicitAlignerPath) && File.Exists(explicitAlignerPath))
                 {
-                    alignerPart = $" -am \"{explicitAlignerPath}\"";
+                    alignerPart = BuildCrispAsrAlignerArguments(crispAsrEngine, explicitAlignerPath);
                 }
             }
             else if (crispAsrEngine is CrispAsrQwen3 crispQwen3)
@@ -4887,7 +4904,8 @@ public partial class SpeechToTextViewModel : ObservableObject
 
             Se.WriteToolsLog($"{exe} {crispParams}");
 
-            return StartEngineProcess(exe, crispParams, dataReceivedHandler);
+            return StartEngineProcess(exe, crispParams, dataReceivedHandler,
+                startInfo => startInfo.RedirectStandardInput = true);
         }
 
         var settings = Se.Settings.Tools.AudioToText;

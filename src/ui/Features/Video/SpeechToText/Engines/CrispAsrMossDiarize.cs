@@ -13,6 +13,7 @@ public class CrispAsrMossDiarize : CrispAsrEngineBase
     public override string Choice => WhisperChoice.CrispAsrMossDiarize;
     public override string BackendName => "moss-diarize";
     public override string DefaultLanguage => "en";
+    // The backend detects speech language itself; injected language hints disrupt its timestamps.
     public override bool IncludeLanguage => false;
     public override bool HasNativeTimestamps => true;
     public override string Url => "https://github.com/CrispStrobe/CrispASR";
@@ -22,6 +23,7 @@ public class CrispAsrMossDiarize : CrispAsrEngineBase
        {
             new WhisperLanguage("en", "english"),
             new WhisperLanguage("zh", "chinese"),
+            new WhisperLanguage("ja", "japanese"),
        };
 
     // q4_k is intentionally absent: it produces ~1.7x compressed timestamps (verified against

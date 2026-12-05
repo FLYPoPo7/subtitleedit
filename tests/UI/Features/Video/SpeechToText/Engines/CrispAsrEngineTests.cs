@@ -1,4 +1,5 @@
 using Nikse.SubtitleEdit.UiLogic.AudioToText;
+using Nikse.SubtitleEdit.Features.Video.SpeechToText;
 using Nikse.SubtitleEdit.Features.Video.SpeechToText.Engines;
 using Nikse.SubtitleEdit.Logic.Config;
 
@@ -26,6 +27,7 @@ public class CrispAsrEngineTests
     [InlineData(WhisperChoice.CrispAsrGigaAm, typeof(CrispAsrGigaAm), "gigaam")]
     [InlineData(WhisperChoice.CrispAsrVoxtral, typeof(CrispAsrVoxtral), "voxtral")]
     [InlineData(WhisperChoice.CrispAsrIndexEcho, typeof(CrispAsrIndexEcho), "index-echo")]
+    [InlineData(WhisperChoice.CrispAsrMossDiarize, typeof(CrispAsrMossDiarize), "moss-diarize")]
     public void TrySelectBackendChoice_SelectsPersistedCrispBackendChoice(string choice, Type backendType, string backendName)
     {
         var engine = new CrispAsrEngine();
@@ -65,6 +67,92 @@ public class CrispAsrEngineTests
         {
             Se.Settings.Tools.AudioToText.CommandLineParameterCrispAsrOmni = originalOmni;
         }
+    }
+
+    [Fact]
+    public void MossDiarize_OffersJapaneseWithoutInjectingLanguageHints()
+    {
+        var engine = new CrispAsrEngine();
+        Assert.True(engine.TrySelectBackendChoice(WhisperChoice.CrispAsrMossDiarize));
+
+        Assert.Contains(engine.Languages, language => language.Code == "ja");
+        Assert.False(engine.IncludeLanguage);
+    }
+
+    [Theory]
+    [InlineData("ja")]
+    [InlineData("en")]
+    [InlineData("zh")]
+    [InlineData("auto")]
+    [InlineData(null)]
+    public void MossDiarize_DisablesExternalLidInsteadOfPromptingForItsModel(string? language)
+    {
+        var engine = new CrispAsrEngine();
+        Assert.True(engine.TrySelectBackendChoice(WhisperChoice.CrispAsrMossDiarize));
+
+        Assert.Equal("--lid-backend off ", SpeechToTextViewModel.BuildCrispAsrLanguageArguments(engine, language));
+        Assert.Equal("--lid-backend off ", SpeechToTextViewModel.BuildCrispAsrLanguageArguments(engine.SelectedBackend, language));
+    }
+
+    [Theory]
+    [InlineData(WhisperChoice.CrispAsrQwen3, "auto", "-l auto --auto-download ")]
+    [InlineData(WhisperChoice.CrispAsrQwen3, "ja", "-l ja ")]
+    [InlineData(WhisperChoice.CrispAsrIndexEcho, "ja", "--target-lang ja ")]
+    public void OtherCrispBackends_KeepTheirLanguageArgumentSemantics(string choice, string language, string expected)
+    {
+        var engine = new CrispAsrEngine();
+        Assert.True(engine.TrySelectBackendChoice(choice));
+
+        Assert.Equal(expected, SpeechToTextViewModel.BuildCrispAsrLanguageArguments(engine.SelectedBackend, language));
+    }
+
+    [Fact]
+    public async Task NonInteractiveEngine_ExitsAndReportsAPromptWithoutANewline()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var prompt = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executable = OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : "/bin/sh";
+        var arguments = OperatingSystem.IsWindows()
+            ? "/d /c \"set /p answer=Download now? [Y/n] & exit /b 0\""
+            : "-c \"printf 'Download now? [Y/n]'; read answer; exit 0\"";
+        using var process = SpeechToTextViewModel.StartEngineProcess(executable, arguments,
+            (_, output) =>
+            {
+                if (output.Data?.Contains("Download now? [Y/n]", StringComparison.Ordinal) == true)
+                {
+                    prompt.TrySetResult(output.Data);
+                }
+            },
+            startInfo => startInfo.RedirectStandardInput = true);
+
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            Assert.Equal(0, process.ExitCode);
+            Assert.Contains("Download now? [Y/n]", await prompt.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken));
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(WhisperChoice.CrispAsrMossDiarize, " --force-aligner")]
+    [InlineData(WhisperChoice.CrispAsrParakeet, " --force-aligner")]
+    [InlineData(WhisperChoice.CrispAsrQwen3, "")]
+    public void ExplicitExternalAligner_OverridesNativeTimings(string choice, string expectedOverride)
+    {
+        var engine = new CrispAsrEngine();
+        Assert.True(engine.TrySelectBackendChoice(choice));
+        const string modelPath = "/models dir/wav2vec2-japanese.gguf";
+
+        var arguments = SpeechToTextViewModel.BuildCrispAsrAlignerArguments(engine.SelectedBackend, modelPath);
+
+        Assert.Equal($" -am \"{modelPath}\"{expectedOverride}", arguments);
     }
 
     /// <summary>

@@ -302,28 +302,16 @@ public static class LlamaCppServerManager
             NoThinking: true),
     };
 
-    // Models for the AI review tool (proofreading). Translation-tuned models (TranslateGemma,
-    // Aya) are deliberately absent - proofreading needs general instruction-following and strict
-    // JSON output, where the plain instruct models are much stronger. Kept to ~12 GB or below.
+    // Keep the existing proofreading choices/default first, then share the auto-translate catalog.
+    // Completion-only models cannot follow the review JSON protocol. Shared entries reference the
+    // translation configuration so download URLs and server flags stay in sync.
     public static readonly IReadOnlyList<LlamaCppModel> ReviewModels = new[]
     {
-        // NoThinking instead of chatml+no-jinja - see the note in TranslateModels for the A/B data.
-        new LlamaCppModel("Qwen 3.5 4B (Q4_K_M)", "Qwen_Qwen3.5-4B-Q4_K_M.gguf", "2.8 GB",
-            "https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/Qwen_Qwen3.5-4B-Q4_K_M.gguf",
-            NoThinking: true),
-        new LlamaCppModel("Qwen 3.5 4B (Q8_0)", "Qwen_Qwen3.5-4B-Q8_0.gguf", "4.3 GB",
-            "https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/Qwen_Qwen3.5-4B-Q8_0.gguf",
-            NoThinking: true),
-        new LlamaCppModel("Qwen 3.5 9B (Q4_K_M)", "Qwen_Qwen3.5-9B-Q4_K_M.gguf", "5.7 GB",
-            "https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/Qwen_Qwen3.5-9B-Q4_K_M.gguf",
-            NoThinking: true),
-        new LlamaCppModel("Qwen 3.5 9B (Q8_0)", "Qwen_Qwen3.5-9B-Q8_0.gguf", "9.8 GB",
-            "https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/Qwen_Qwen3.5-9B-Q8_0.gguf",
-            NoThinking: true),
-        // MoE, ~3B active - fast on CPU; see the note in TranslateModels for the 2-bit caveat.
-        new LlamaCppModel("Qwen 3.6 35B-A3B (IQ2_M) - fast on CPU, 2-bit quality", "Qwen3.6-35B-A3B-UD-IQ2_M.gguf", "11.5 GB",
-            "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-IQ2_M.gguf",
-            NoThinking: true),
+        TranslateModels.Single(m => m.FileName == "Qwen_Qwen3.5-4B-Q4_K_M.gguf"),
+        TranslateModels.Single(m => m.FileName == "Qwen_Qwen3.5-4B-Q8_0.gguf"),
+        TranslateModels.Single(m => m.FileName == "Qwen_Qwen3.5-9B-Q4_K_M.gguf"),
+        TranslateModels.Single(m => m.FileName == "Qwen_Qwen3.5-9B-Q8_0.gguf"),
+        TranslateModels.Single(m => m.FileName == "Qwen3.6-35B-A3B-UD-IQ2_M.gguf"),
         new LlamaCppModel("Gemma 3 4B it (Q4_K_M)", "google_gemma-3-4b-it-Q4_K_M.gguf", "2.5 GB",
             "https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF/resolve/main/google_gemma-3-4b-it-Q4_K_M.gguf",
             ChatTemplate: "gemma", NoJinja: true),
@@ -339,15 +327,9 @@ public static class LlamaCppServerManager
         new LlamaCppModel("Gemma 4 E2B it (Q4_K_M)", "google_gemma-4-E2B-it-Q4_K_M.gguf", "3.5 GB",
             "https://huggingface.co/bartowski/google_gemma-4-E2B-it-GGUF/resolve/main/google_gemma-4-E2B-it-Q4_K_M.gguf",
             NoThinking: true),
-        new LlamaCppModel("Gemma 4 E4B it (Q4_K_M)", "google_gemma-4-E4B-it-Q4_K_M.gguf", "5.4 GB",
-            "https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/google_gemma-4-E4B-it-Q4_K_M.gguf",
-            NoThinking: true),
-        new LlamaCppModel("Gemma 4 E4B it (Q8_0)", "google_gemma-4-E4B-it-Q8_0.gguf", "8.0 GB",
-            "https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/google_gemma-4-E4B-it-Q8_0.gguf",
-            NoThinking: true),
-        new LlamaCppModel("Gemma 4 12B it (Q4_K_M)", "gemma-4-12B-it-Q4_K_M.gguf", "7.6 GB",
-            "https://huggingface.co/bartowski/gemma-4-12B-it-GGUF/resolve/main/gemma-4-12B-it-Q4_K_M.gguf",
-            NoThinking: true),
+        TranslateModels.Single(m => m.FileName == "google_gemma-4-E4B-it-Q4_K_M.gguf"),
+        TranslateModels.Single(m => m.FileName == "google_gemma-4-E4B-it-Q8_0.gguf"),
+        TranslateModels.Single(m => m.FileName == "gemma-4-12B-it-Q4_K_M.gguf"),
 
         // Different families for second opinions. Llama 3.1 is the strongest English
         // proofreader of its size; Phi-4 mini is the small/fast option.
@@ -382,7 +364,9 @@ public static class LlamaCppServerManager
         // straight from IBM's own GGUF repo rather than a third-party quanter. Embedded chat template.
         new LlamaCppModel("Granite 4.1 8B (Q4_K_M)", "granite-4.1-8b-Q4_K_M.gguf", "5.3 GB",
             "https://huggingface.co/ibm-granite/granite-4.1-8b-GGUF/resolve/main/granite-4.1-8b-Q4_K_M.gguf"),
-    };
+    }.Concat(TranslateModels.Where(m => !m.CompletionOnly))
+        .DistinctBy(m => m.FileName, StringComparer.OrdinalIgnoreCase)
+        .ToArray();
 
     /// <summary>
     /// The curated OCR vision models, <b>ordered best-first on subtitle images</b> - the order is
@@ -878,7 +862,7 @@ public static class LlamaCppServerManager
 
     public static IReadOnlyList<LlamaCppModel> GetAllReviewModels()
     {
-        return GetCuratedPlusCustomModels(ReviewModels);
+        return GetCuratedPlusCustomModels(ReviewModels).Where(m => !m.CompletionOnly).ToList();
     }
 
     /// <summary>

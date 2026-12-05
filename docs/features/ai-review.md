@@ -10,15 +10,16 @@ Proofread the subtitle text with a local (or remote) large language model - typo
 
 ## Engines
 
-- **llama.cpp** — a managed local server. Pick a model from the curated list (Qwen 3.5, Qwen 3.6, Gemma 3, Gemma 4, Llama 3.1, EuroLLM, Phi-4 mini, Granite 4.1); Subtitle Edit downloads the engine and model on first use. A green dot marks models that are already downloaded. Custom `*.gguf` files placed in the llama.cpp models folder also appear.
+- **llama.cpp** — a managed local server. The list shares auto-translate's models and download settings, with additional proofreading choices such as EuroLLM, Phi-4 mini and Granite. Models that only support fixed translation completions (MiLMMT and PLaMo 3 Translate) are excluded because they cannot follow the review protocol. Subtitle Edit downloads the engine and model on first use. A green dot marks models that are already downloaded. Custom chat-capable `*.gguf` files placed in the llama.cpp models folder also appear.
 - **Ollama** — uses a running [Ollama](https://ollama.com) instance; type a model name or pick one from the server.
 - **OpenAI-compatible** — any endpoint that speaks the OpenAI chat API: LM Studio, KoboldCpp, vLLM, a llama.cpp server on another machine, or cloud APIs (OpenAI, Groq, OpenRouter, DeepSeek, Mistral, Gemini). Enter the URL, model name, and an API key if the service needs one.
+- **Auto-translate providers** — ChatGPT, Google Gemini, Anthropic Claude, DeepSeek, Groq, OpenRouter, Mistral, NVIDIA, API Route, Opper, Perplexity and OpenCode Go, plus the OpenAI Compatible, Ollama and LM Studio translation connections. Selecting one loads its saved auto-translate URL, model and API key, and offers the same model presets. Edits to these connections are shared with auto-translate; the review prompt stays separate. The original three engines keep their existing review settings.
 
 Next to the llama.cpp model list is a **Start server** / **Stop server** button. An idle `llama-server` keeps the model's VRAM until Subtitle Edit closes, so stop it here when you want the GPU back without leaving the window; the next review starts it again. Stopping a running review, or closing the window, also stops a server Subtitle Edit started.
 
 ### Using a cloud model
 
-If a local model is too slow on your machine, select the **OpenAI-compatible** engine and point it at a cloud provider. Only the URL, model name and API key differ:
+Select the provider by name to reuse its auto-translate configuration. Gemini, Anthropic and Perplexity use their native interfaces automatically. You can also select **OpenAI-compatible** and enter a connection manually:
 
 | Provider | URL | Example model |
 |----------|-----|---------------|
@@ -30,7 +31,7 @@ If a local model is too slow on your machine, select the **OpenAI-compatible** e
 | OpenRouter | `https://openrouter.ai/api/v1/chat/completions` | `google/gemini-3.1-flash-lite` |
 | LM Studio (local) | `http://localhost:1234/v1/chat/completions` | *name shown in LM Studio* |
 
-The API key goes in the **API key** field - Subtitle Edit sends it as a bearer token.
+The API key goes in the **API key** field. The named providers use the authentication format required by their API; the generic OpenAI-compatible engine sends a bearer token.
 
 The subtitle is sent in batches, and free tiers usually limit how many requests you may send per minute. The timer field after the API key sets a **delay in seconds between requests** - raise it if the provider starts rejecting requests. It is off (0) by default, and the first request of a review never waits.
 

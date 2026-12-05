@@ -28,5 +28,6 @@ The assistant shares its engine configuration with [AI Review](ai-review.md) —
 - **llama.cpp** (default) — Fully local; pick a model from the download list, and Subtitle Edit manages the server. The gear button opens the llama.cpp engine settings
 - **Ollama** — Uses a running Ollama server (`http://localhost:11434` by default); the **...** button lists the models on your server
 - **OpenAI-compatible** — Any OpenAI-compatible endpoint: enter URL, model, and (if needed) API key
+- **Auto-translate providers** — Select ChatGPT, Gemini, Claude, DeepSeek, OpenRouter or another LLM provider to reuse its saved URL, model, API key and model presets. Changes to these connection settings are shared with auto-translate; the assistant's instructions stay separate. Gemini, Claude and Perplexity use their native APIs.
 
 The robot button can be hidden under Options → Settings → Appearance → **Text box: show AI assistant button**.

@@ -20,8 +20,8 @@ namespace Nikse.SubtitleEdit.Features.Main.AiAssistant;
 /// <summary>
 /// The subtitle text box AI assistant: quick actions and a free question for the
 /// current line, with the neighbouring lines given as context. Shares the engine,
-/// model and connection settings with Tools -> AI review (Ollama, llama.cpp, or an
-/// OpenAI compatible server), and lets the user change them directly in the window;
+/// model and connection settings with Tools -> AI review and auto-translate's LLM providers,
+/// and lets the user change them directly in the window;
 /// nothing is applied automatically, the user reviews the suggestion and presses Apply.
 /// </summary>
 public partial class AiAssistantViewModel : ObservableObject
@@ -47,6 +47,9 @@ public partial class AiAssistantViewModel : ObservableObject
     [ObservableProperty] private string _openAiCompatibleUrl;
     [ObservableProperty] private string _openAiCompatibleModel;
     [ObservableProperty] private string _openAiCompatibleApiKey;
+    [ObservableProperty] private ObservableCollection<string> _modelPresets = new();
+    [ObservableProperty] private bool _isProviderUrlReadOnly;
+    [ObservableProperty] private bool _isModelBrowseVisible;
     [ObservableProperty] private ObservableCollection<LlamaCppModelDisplay> _llamaCppModels;
     [ObservableProperty] private LlamaCppModelDisplay? _selectedLlamaCppModel;
 
@@ -55,6 +58,7 @@ public partial class AiAssistantViewModel : ObservableObject
     public string ResultToApply { get; private set; } = string.Empty;
 
     private readonly IWindowService _windowService;
+    private readonly AiReviewEngineSelection _engineSelection;
     private string _language;
     private double _maxCharsPerSecond;
     private int _maxSingleLineLength;
@@ -63,6 +67,7 @@ public partial class AiAssistantViewModel : ObservableObject
     public AiAssistantViewModel(IWindowService windowService)
     {
         _windowService = windowService;
+        _engineSelection = new AiReviewEngineSelection(Se.Settings);
 
         _currentText = string.Empty;
         _contextText = string.Empty;
@@ -76,17 +81,20 @@ public partial class AiAssistantViewModel : ObservableObject
 
         var review = Se.Settings.Tools.AiReview;
         Engines = new ObservableCollection<string>();
-        SelectedEngine = AiEngineCombo.Populate(Engines, review.Engine);
+        var selectedEngine = AiEngineCombo.Populate(Engines, review.Engine);
         OllamaUrl = review.OllamaUrl;
         OllamaModel = review.OllamaModel;
         OpenAiCompatibleUrl = review.OpenAiCompatibleUrl;
         OpenAiCompatibleModel = review.OpenAiCompatibleModel;
         OpenAiCompatibleApiKey = review.OpenAiCompatibleApiKey;
+        SelectedEngine = selectedEngine;
         LlamaCppModels = new ObservableCollection<LlamaCppModelDisplay>();
         SelectedLlamaCppModel = LlamaCppDownloadHelper.PopulateModels(
             LlamaCppModels,
             LlamaCppServerManager.GetAllReviewModels(),
-            review.LlamaCppModelFileName);
+            string.IsNullOrEmpty(review.LlamaCppModelFileName)
+                ? System.IO.Path.GetFileName(Se.Settings.AutoTranslate.LlamaCppModel)
+                : review.LlamaCppModelFileName);
 
         UpdateEngineVisibility();
     }
@@ -113,8 +121,23 @@ public partial class AiAssistantViewModel : ObservableObject
         }
     }
 
-    partial void OnSelectedEngineChanged(string value)
+    partial void OnSelectedEngineChanged(string? oldValue, string newValue)
     {
+        _engineSelection.Remember(oldValue, new(OpenAiCompatibleUrl ?? string.Empty,
+            OpenAiCompatibleModel ?? string.Empty, OpenAiCompatibleApiKey ?? string.Empty));
+        var connection = _engineSelection.Load(newValue);
+        ModelPresets.Clear();
+        var provider = AiReviewProviders.Find(newValue);
+        foreach (var model in provider?.Models(Se.Settings) ?? Array.Empty<string>())
+        {
+            ModelPresets.Add(model);
+        }
+
+        OpenAiCompatibleUrl = connection.Url;
+        OpenAiCompatibleModel = connection.Model;
+        OpenAiCompatibleApiKey = connection.ApiKey;
+        IsProviderUrlReadOnly = provider?.Protocol == AiReviewApiProtocol.Gemini || newValue == "OpenCode Go";
+        IsModelBrowseVisible = provider == null || provider.Protocol is AiReviewApiProtocol.ChatCompletions or AiReviewApiProtocol.Ollama;
         UpdateEngineVisibility();
     }
 
@@ -136,8 +159,8 @@ public partial class AiAssistantViewModel : ObservableObject
     private void UpdateEngineVisibility()
     {
         IsOllamaVisible = SelectedEngine == SeAiReview.EngineOllama;
-        IsOpenAiCompatibleVisible = SelectedEngine == SeAiReview.EngineOpenAiCompatible;
-        IsLlamaCppVisible = !IsOllamaVisible && !IsOpenAiCompatibleVisible;
+        IsLlamaCppVisible = SelectedEngine == SeAiReview.EngineLlamaCpp;
+        IsOpenAiCompatibleVisible = !IsOllamaVisible && !IsLlamaCppVisible;
     }
 
     private void SaveSettings()
@@ -147,9 +170,11 @@ public partial class AiAssistantViewModel : ObservableObject
         settings.OllamaUrl = OllamaUrl.Trim();
         settings.OllamaModel = OllamaModel.Trim();
         settings.LlamaCppModelFileName = SelectedLlamaCppModel?.Model.FileName ?? string.Empty;
-        settings.OpenAiCompatibleUrl = OpenAiCompatibleUrl.Trim();
-        settings.OpenAiCompatibleModel = OpenAiCompatibleModel.Trim();
-        settings.OpenAiCompatibleApiKey = OpenAiCompatibleApiKey.Trim();
+        _engineSelection.Remember(SelectedEngine, new(OpenAiCompatibleUrl, OpenAiCompatibleModel, OpenAiCompatibleApiKey));
+        _engineSelection.Save();
+        settings.OpenAiCompatibleUrl = _engineSelection.LegacyConnection.Url;
+        settings.OpenAiCompatibleModel = _engineSelection.LegacyConnection.Model;
+        settings.OpenAiCompatibleApiKey = _engineSelection.LegacyConnection.ApiKey;
         Se.SaveSettings();
     }
 
@@ -212,6 +237,22 @@ public partial class AiAssistantViewModel : ObservableObject
 
         RefreshLlamaCppModels();
         RefreshEngines(); // the engine binary just changed - re-evaluate its dot (amber -> green)
+    }
+
+    [RelayCommand]
+    private async Task PickProviderModel()
+    {
+        if (Window == null)
+        {
+            return;
+        }
+
+        var model = await AiReviewProviders.PickModelAsync(Window, _windowService, SelectedEngine,
+            new(OpenAiCompatibleUrl, OpenAiCompatibleModel, OpenAiCompatibleApiKey));
+        if (model != null)
+        {
+            OpenAiCompatibleModel = model;
+        }
     }
 
     [RelayCommand]
@@ -302,9 +343,9 @@ public partial class AiAssistantViewModel : ObservableObject
             ResultText = string.Empty;
             ThinkText = string.Empty;
 
-            if (SelectedEngine == SeAiReview.EngineOpenAiCompatible)
+            if (IsOpenAiCompatibleVisible)
             {
-                url = OpenAiCompatibleUrl.Trim();
+                url = AiReviewProviders.Find(SelectedEngine)?.ResolveUrl(OpenAiCompatibleUrl) ?? OpenAiCompatibleUrl.Trim();
                 model = OpenAiCompatibleModel.Trim();
                 apiKey = string.IsNullOrWhiteSpace(OpenAiCompatibleApiKey)
                     ? null
@@ -340,7 +381,7 @@ public partial class AiAssistantViewModel : ObservableObject
             }
 
             _cancellationTokenSource = new CancellationTokenSource();
-            using var client = new AiReviewClient();
+            using var client = new AiReviewClient { Protocol = AiReviewProviders.Find(SelectedEngine)?.Protocol ?? AiReviewApiProtocol.ChatCompletions };
             var reply = await client.ChatAsync(url, model, systemPrompt, userContent,
                 _cancellationTokenSource.Token, apiKey, preferJsonObject: false);
             ResultText = CleanReply(reply, out var thinkText);

@@ -6,13 +6,14 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nikse.SubtitleEdit.UiLogic.AutoTranslate;
 using Nikse.SubtitleEdit.UiLogic.Http;
 
 namespace Nikse.SubtitleEdit.Features.Tools.AiReview;
 
 /// <summary>
-/// Minimal OpenAI-compatible chat-completions client - works against both Ollama
-/// (http://localhost:11434/v1/chat/completions) and a local llama.cpp server.
+/// Chat client for local servers and auto-translate's LLM providers. Review and assistant prompts
+/// stay independent of the translation prompts, while the selected provider determines the wire format.
 /// </summary>
 public class AiReviewClient : IDisposable
 {
@@ -25,6 +26,7 @@ public class AiReviewClient : IDisposable
     private bool _maxTokensUnsupported;
 
     public string Error { get; private set; } = string.Empty;
+    public AiReviewApiProtocol Protocol { get; set; }
 
     /// <summary>
     /// Gets problem replies - cut off at the length limit, or empty content - with the server's
@@ -40,15 +42,24 @@ public class AiReviewClient : IDisposable
     /// </summary>
     public string ExtraRequestJson { get; set; } = string.Empty;
 
-    public AiReviewClient()
+    public AiReviewClient() : this(HttpClientFactoryWithProxy.CreateHttpClientWithProxy())
     {
-        _httpClient = HttpClientFactoryWithProxy.CreateHttpClientWithProxy();
+    }
+
+    internal AiReviewClient(HttpClient httpClient)
+    {
+        _httpClient = httpClient;
         _httpClient.Timeout = TimeSpan.FromMinutes(15);
     }
 
     public async Task<string> ChatAsync(string url, string model, string systemPrompt, string userContent, CancellationToken cancellationToken, string? apiKey = null, bool preferJsonObject = true, int? maxTokens = null)
     {
         Error = string.Empty;
+
+        if (Protocol != AiReviewApiProtocol.ChatCompletions)
+        {
+            return await NativeChatAsync(url, model, systemPrompt, userContent, cancellationToken, apiKey, maxTokens);
+        }
 
         // AI review wants a JSON object back; the text box assistant wants the plain
         // reply, so it passes preferJsonObject: false to avoid a JSON-wrapped answer.
@@ -123,6 +134,143 @@ public class AiReviewClient : IDisposable
         }
 
         return content;
+    }
+
+    private async Task<string> NativeChatAsync(string url, string model, string systemPrompt, string userContent,
+        CancellationToken cancellationToken, string? apiKey, int? maxTokens)
+    {
+        var json = BuildNativeRequestJson(Protocol, url, model, systemPrompt, userContent, maxTokens);
+        if (Protocol == AiReviewApiProtocol.Gemini && !url.EndsWith(":generateContent", StringComparison.OrdinalIgnoreCase))
+        {
+            url = url.TrimEnd('/') + "/" + Uri.EscapeDataString(model) + ":generateContent";
+        }
+
+        var response = await PostAsync(url, json, apiKey, cancellationToken);
+        if (!response.ok)
+        {
+            Error = response.body;
+            throw new HttpRequestException(ShortError(response.body));
+        }
+
+        string content;
+        try
+        {
+            content = ExtractNativeContent(Protocol, response.body);
+        }
+        catch (JsonException e)
+        {
+            Error = response.body;
+            throw new HttpRequestException($"{Protocol}: invalid JSON in the model reply.", e);
+        }
+
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            Error = response.body;
+            throw new HttpRequestException($"{Protocol}: no text in the model reply. " + ShortError(response.body));
+        }
+
+        return content;
+    }
+
+    internal static string BuildNativeRequestJson(AiReviewApiProtocol protocol, string url, string model,
+        string systemPrompt, string userContent, int? maxTokens = null)
+    {
+        object request = protocol switch
+        {
+            // Gemma models served by the Gemini API do not accept systemInstruction. Keeping the
+            // instruction in the user part works for both Gemini and Gemma, as in auto-translate.
+            AiReviewApiProtocol.Gemini => new
+            {
+                contents = new[] { new { role = "user", parts = new[] { new { text = systemPrompt + "\n\n" + userContent } } } },
+            },
+            AiReviewApiProtocol.Anthropic => new
+            {
+                model, system = systemPrompt, max_tokens = maxTokens ?? 8192,
+                messages = new[] { new { role = "user", content = userContent } },
+            },
+            AiReviewApiProtocol.Responses => new { model, instructions = systemPrompt, input = userContent },
+            AiReviewApiProtocol.Ollama when new Uri(url).AbsolutePath.TrimEnd('/').EndsWith("/api/generate", StringComparison.OrdinalIgnoreCase) => new
+            {
+                model, system = systemPrompt, prompt = userContent, stream = false,
+            },
+            AiReviewApiProtocol.Ollama => new
+            {
+                model, stream = false,
+                messages = new[] { new { role = "system", content = systemPrompt }, new { role = "user", content = userContent } },
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(protocol)),
+        };
+        return JsonSerializer.Serialize(request, new JsonSerializerOptions { Encoder = AiReviewProtocol.WireOptions.Encoder });
+    }
+
+    internal static string ExtractNativeContent(AiReviewApiProtocol protocol, string json)
+    {
+        if (protocol == AiReviewApiProtocol.Responses)
+        {
+            return PerplexityTranslate.GetOutputText(json);
+        }
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return string.Empty;
+        }
+
+        if (protocol == AiReviewApiProtocol.Ollama)
+        {
+            if (root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object &&
+                message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String)
+            {
+                return content.GetString() ?? string.Empty;
+            }
+
+            return root.TryGetProperty("response", out var response) && response.ValueKind == JsonValueKind.String
+                ? response.GetString() ?? string.Empty : string.Empty;
+        }
+
+        JsonElement parts;
+        if (protocol == AiReviewApiProtocol.Gemini)
+        {
+            if (!root.TryGetProperty("candidates", out var candidates) || candidates.ValueKind != JsonValueKind.Array || candidates.GetArrayLength() == 0 ||
+                candidates[0].ValueKind != JsonValueKind.Object || !candidates[0].TryGetProperty("content", out var content) ||
+                content.ValueKind != JsonValueKind.Object || !content.TryGetProperty("parts", out parts))
+            {
+                return string.Empty;
+            }
+        }
+        else if (!root.TryGetProperty("content", out parts))
+        {
+            return string.Empty;
+        }
+
+        if (parts.ValueKind != JsonValueKind.Array)
+        {
+            return string.Empty;
+        }
+
+        var result = new StringBuilder();
+        foreach (var part in parts.EnumerateArray())
+        {
+            if (part.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            // Reasoning/thinking blocks are separate from the answer in both native APIs.
+            if ((part.TryGetProperty("thought", out var thought) && thought.ValueKind == JsonValueKind.True) ||
+                (part.TryGetProperty("type", out var type) && type.GetString() != "text"))
+            {
+                continue;
+            }
+
+            if (part.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
+            {
+                result.Append(text.GetString());
+            }
+        }
+
+        return result.ToString();
     }
 
     /// <summary>
@@ -318,12 +466,28 @@ public class AiReviewClient : IDisposable
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
-            if (!string.IsNullOrWhiteSpace(apiKey))
+            if (Protocol == AiReviewApiProtocol.Anthropic)
             {
-                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey.Trim());
+                request.Headers.Add("anthropic-version", "2023-06-01");
             }
 
-            var result = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(apiKey))
+            {
+                if (Protocol == AiReviewApiProtocol.Anthropic)
+                {
+                    request.Headers.Add("x-api-key", apiKey.Trim());
+                }
+                else if (Protocol == AiReviewApiProtocol.Gemini)
+                {
+                    request.Headers.Add("x-goog-api-key", apiKey.Trim());
+                }
+                else
+                {
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+                }
+            }
+
+            using var result = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
             var body = await result.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             return (result.IsSuccessStatusCode, body);
         }

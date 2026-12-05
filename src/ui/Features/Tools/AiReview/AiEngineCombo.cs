@@ -10,7 +10,7 @@ namespace Nikse.SubtitleEdit.Features.Tools.AiReview;
 
 /// <summary>
 /// The engine combo shared by Tools -> AI review and the subtitle text box AI assistant. Both list
-/// the same three engines as plain strings, so the install-status dot lives here rather than being
+/// the same engines as plain strings, so the install-status dot lives here rather than being
 /// duplicated (and drifting) in each window.
 /// </summary>
 public static class AiEngineCombo
@@ -38,7 +38,12 @@ public static class AiEngineCombo
             engines.Add(name);
         }
 
-        return EngineNames.Contains(selectName) ? selectName! : SeAiReview.EngineLlamaCpp;
+        foreach (var provider in AiReviewProviders.All)
+        {
+            engines.Add(provider.Name);
+        }
+
+        return engines.Contains(selectName!) ? selectName! : SeAiReview.EngineLlamaCpp;
     }
 
     /// <summary>

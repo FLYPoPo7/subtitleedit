@@ -36,6 +36,9 @@ public partial class AiReviewViewModel : ObservableObject
     [ObservableProperty] private string _openAiCompatibleUrl;
     [ObservableProperty] private string _openAiCompatibleModel;
     [ObservableProperty] private string _openAiCompatibleApiKey;
+    [ObservableProperty] private ObservableCollection<string> _modelPresets = new();
+    [ObservableProperty] private bool _isProviderUrlReadOnly;
+    [ObservableProperty] private bool _isModelBrowseVisible;
     [ObservableProperty] private int _requestDelaySeconds;
     [ObservableProperty] private ObservableCollection<LlamaCppModelDisplay> _llamaCppModels;
     [ObservableProperty] private LlamaCppModelDisplay? _selectedLlamaCppModel;
@@ -76,6 +79,7 @@ public partial class AiReviewViewModel : ObservableObject
     public int SelectedCount => _allSuggestions.Count(s => s.IsSelected);
 
     private readonly IWindowService _windowService;
+    private readonly AiReviewEngineSelection _engineSelection;
     private readonly List<ReviewSuggestionItem> _allSuggestions = new();
     private Subtitle _subtitle = new();
     private SubtitleFormat? _subtitleFormat;
@@ -101,20 +105,24 @@ public partial class AiReviewViewModel : ObservableObject
     public AiReviewViewModel(IWindowService windowService)
     {
         _windowService = windowService;
+        _engineSelection = new AiReviewEngineSelection(Se.Settings);
 
         Engines = new ObservableCollection<string>();
-        SelectedEngine = AiEngineCombo.Populate(Engines, Se.Settings.Tools.AiReview.Engine);
+        var selectedEngine = AiEngineCombo.Populate(Engines, Se.Settings.Tools.AiReview.Engine);
         OllamaUrl = Se.Settings.Tools.AiReview.OllamaUrl;
         OllamaModel = Se.Settings.Tools.AiReview.OllamaModel;
         OpenAiCompatibleUrl = Se.Settings.Tools.AiReview.OpenAiCompatibleUrl;
         OpenAiCompatibleModel = Se.Settings.Tools.AiReview.OpenAiCompatibleModel;
         OpenAiCompatibleApiKey = Se.Settings.Tools.AiReview.OpenAiCompatibleApiKey;
+        SelectedEngine = selectedEngine;
         RequestDelaySeconds = Se.Settings.Tools.AiReview.RequestDelaySeconds;
         LlamaCppModels = new ObservableCollection<LlamaCppModelDisplay>();
         SelectedLlamaCppModel = LlamaCppDownloadHelper.PopulateModels(
             LlamaCppModels,
             LlamaCppServerManager.GetAllReviewModels(),
-            Se.Settings.Tools.AiReview.LlamaCppModelFileName);
+            string.IsNullOrEmpty(Se.Settings.Tools.AiReview.LlamaCppModelFileName)
+                ? System.IO.Path.GetFileName(Se.Settings.AutoTranslate.LlamaCppModel)
+                : Se.Settings.Tools.AiReview.LlamaCppModelFileName);
 
         LlamaCppServerButtonText = string.Empty;
         UpdateLlamaCppServerButtonText();
@@ -191,8 +199,23 @@ public partial class AiReviewViewModel : ObservableObject
         }
     }
 
-    partial void OnSelectedEngineChanged(string value)
+    partial void OnSelectedEngineChanged(string? oldValue, string newValue)
     {
+        _engineSelection.Remember(oldValue, new(OpenAiCompatibleUrl ?? string.Empty,
+            OpenAiCompatibleModel ?? string.Empty, OpenAiCompatibleApiKey ?? string.Empty));
+        var connection = _engineSelection.Load(newValue);
+        ModelPresets.Clear();
+        var provider = AiReviewProviders.Find(newValue);
+        foreach (var model in provider?.Models(Se.Settings) ?? Array.Empty<string>())
+        {
+            ModelPresets.Add(model);
+        }
+
+        OpenAiCompatibleUrl = connection.Url;
+        OpenAiCompatibleModel = connection.Model;
+        OpenAiCompatibleApiKey = connection.ApiKey;
+        IsProviderUrlReadOnly = provider?.Protocol == AiReviewApiProtocol.Gemini || newValue == "OpenCode Go";
+        IsModelBrowseVisible = provider == null || provider.Protocol is AiReviewApiProtocol.ChatCompletions or AiReviewApiProtocol.Ollama;
         UpdateEngineVisibility();
     }
 
@@ -209,8 +232,8 @@ public partial class AiReviewViewModel : ObservableObject
     private void UpdateEngineVisibility()
     {
         IsOllamaVisible = SelectedEngine == SeAiReview.EngineOllama;
-        IsOpenAiCompatibleVisible = SelectedEngine == SeAiReview.EngineOpenAiCompatible;
-        IsLlamaCppVisible = !IsOllamaVisible && !IsOpenAiCompatibleVisible;
+        IsLlamaCppVisible = SelectedEngine == SeAiReview.EngineLlamaCpp;
+        IsOpenAiCompatibleVisible = !IsOllamaVisible && !IsLlamaCppVisible;
     }
 
     partial void OnSelectedSuggestionChanged(ReviewSuggestionItem? value)
@@ -337,14 +360,16 @@ public partial class AiReviewViewModel : ObservableObject
         settings.OllamaUrl = OllamaUrl.Trim();
         settings.OllamaModel = OllamaModel;
         settings.LlamaCppModelFileName = SelectedLlamaCppModel?.Model.FileName ?? string.Empty;
-        settings.OpenAiCompatibleUrl = OpenAiCompatibleUrl.Trim();
-        settings.OpenAiCompatibleModel = OpenAiCompatibleModel.Trim();
-        settings.OpenAiCompatibleApiKey = OpenAiCompatibleApiKey.Trim();
+        _engineSelection.Remember(SelectedEngine, new(OpenAiCompatibleUrl, OpenAiCompatibleModel, OpenAiCompatibleApiKey));
+        _engineSelection.Save();
+        settings.OpenAiCompatibleUrl = _engineSelection.LegacyConnection.Url;
+        settings.OpenAiCompatibleModel = _engineSelection.LegacyConnection.Model;
+        settings.OpenAiCompatibleApiKey = _engineSelection.LegacyConnection.ApiKey;
         settings.RequestDelaySeconds = RequestDelaySeconds;
         Se.SaveSettings();
     }
 
-    private record EngineTarget(string Url, string Model, string? ApiKey);
+    private record EngineTarget(string Url, string Model, string? ApiKey, AiReviewApiProtocol Protocol = AiReviewApiProtocol.ChatCompletions);
 
     /// <summary>
     /// Resolves the selected engine to an endpoint - for llama.cpp this downloads the model/engine
@@ -390,12 +415,14 @@ public partial class AiReviewViewModel : ObservableObject
             return new EngineTarget(LlamaCppServerManager.ApiUrl, string.Empty, null);
         }
 
-        if (SelectedEngine == SeAiReview.EngineOpenAiCompatible)
+        if (IsOpenAiCompatibleVisible)
         {
+            var provider = AiReviewProviders.Find(SelectedEngine);
             return new EngineTarget(
-                OpenAiCompatibleUrl.Trim(),
+                provider?.ResolveUrl(OpenAiCompatibleUrl) ?? OpenAiCompatibleUrl.Trim(),
                 OpenAiCompatibleModel.Trim(),
-                string.IsNullOrWhiteSpace(OpenAiCompatibleApiKey) ? null : OpenAiCompatibleApiKey.Trim());
+                string.IsNullOrWhiteSpace(OpenAiCompatibleApiKey) ? null : OpenAiCompatibleApiKey.Trim(),
+                provider?.Protocol ?? AiReviewApiProtocol.ChatCompletions);
         }
 
         return new EngineTarget(SeAiReview.ResolveOllamaUrl(OllamaUrl), OllamaModel.Trim(), null);
@@ -425,7 +452,7 @@ public partial class AiReviewViewModel : ObservableObject
         }
 
         IsReviewing = true;
-        var (url, model, apiKey) = target;
+        var (url, model, apiKey, protocol) = target;
 
         _cancellationTokenSource = new CancellationTokenSource();
         var ct = _cancellationTokenSource.Token;
@@ -459,7 +486,7 @@ public partial class AiReviewViewModel : ObservableObject
         var chunks = AiReviewChunker.BuildChunks(lines, Se.Settings.Tools.AiReview.MaxLinesPerBatch);
         var systemPrompt = AiReviewProtocol.BuildSystemPrompt(Se.Settings.Tools.AiReview.Prompt, GetLanguageDisplayName(_languageCode), Se.Settings.Tools.AiReview.Context);
 
-        using var client = new AiReviewClient();
+        using var client = new AiReviewClient { Protocol = protocol };
         var processedLines = 0;
         var consecutiveErrors = 0;
         // Chunks the engine never answered. Counting their lines as reviewed let a run with an
@@ -924,6 +951,22 @@ public partial class AiReviewViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private async Task PickProviderModel()
+    {
+        if (Window == null)
+        {
+            return;
+        }
+
+        var model = await AiReviewProviders.PickModelAsync(Window, _windowService, SelectedEngine,
+            new(OpenAiCompatibleUrl, OpenAiCompatibleModel, OpenAiCompatibleApiKey));
+        if (model != null)
+        {
+            OpenAiCompatibleModel = model;
+        }
+    }
+
+    [RelayCommand]
     private async Task PickOllamaModel()
     {
         if (Window == null)
@@ -980,7 +1023,7 @@ public partial class AiReviewViewModel : ObservableObject
             }
         }
 
-        using var client = new AiReviewClient { Log = s => Se.WriteToolsLog(s, true) };
+        using var client = new AiReviewClient { Protocol = target.Protocol, Log = s => Se.WriteToolsLog(s, true) };
         var delay = TimeSpan.FromSeconds(Math.Max(0, RequestDelaySeconds));
         var lastRequestCompletedUtc = DateTime.MinValue;
         async Task<string> ChatAsync(string systemPrompt, string userContent, bool jsonObject, CancellationToken ct)

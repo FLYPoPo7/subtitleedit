@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Layout;
@@ -73,9 +74,12 @@ public class AiAssistantWindow : Window
 
         var textBoxOpenAiUrl = Field(UiUtil.MakeTextBox(220, vm, nameof(vm.OpenAiCompatibleUrl))
             .WithAccessibleName(Se.Language.General.Url));
-        var textBoxOpenAiModel = Field(UiUtil.MakeTextBox(130, vm, nameof(vm.OpenAiCompatibleModel))
-            .WithAccessibleName(Se.Language.General.Model));
-        textBoxOpenAiModel.PlaceholderText = Se.Language.General.Model;
+        textBoxOpenAiUrl.Bind(TextBox.IsReadOnlyProperty, new Binding(nameof(vm.IsProviderUrlReadOnly)));
+        var textBoxOpenAiModel = UiUtil.MakeEditableComboBox(180, System.Array.Empty<string>(), vm, nameof(vm.OpenAiCompatibleModel))
+            .WithAccessibleName(Se.Language.General.Model);
+        textBoxOpenAiModel.Bind(ComboBox.ItemsSourceProperty, new Binding(nameof(vm.ModelPresets)));
+        var buttonPickProviderModel = EditorChrome.CreateToolButton("fa-solid fa-ellipsis", Se.Language.General.PickModel, vm.PickProviderModelCommand, 28);
+        buttonPickProviderModel.Bind(IsVisibleProperty, new Binding(nameof(vm.IsModelBrowseVisible)));
         var panelOpenAiApiKey = UiUtil.MakeApiKeyTextBox(120, vm, nameof(vm.OpenAiCompatibleApiKey),
             placeholderText: Se.Language.General.ApiKey);
         foreach (var textBox in panelOpenAiApiKey.Children.OfType<TextBox>())
@@ -95,7 +99,7 @@ public class AiAssistantWindow : Window
             Orientation = Orientation.Horizontal,
             Spacing = 6,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { textBoxOpenAiUrl, textBoxOpenAiModel, panelOpenAiApiKey },
+            Children = { textBoxOpenAiUrl, textBoxOpenAiModel, buttonPickProviderModel, panelOpenAiApiKey },
         };
         panelOpenAiCompatible.Bind(IsVisibleProperty, new Binding(nameof(vm.IsOpenAiCompatibleVisible)));
 
@@ -144,7 +148,13 @@ public class AiAssistantWindow : Window
         toolbarGrid.Add(comboLlamaCppModel, 0, 3);
         toolbarGrid.Add(panelOpenAiCompatible, 0, 4);
         toolbarGrid.Add(languageChip, 0, 6);
-        var toolbar = EditorChrome.MakeToolbar(toolbarGrid);
+        var toolbar = EditorChrome.MakeToolbar(new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = toolbarGrid,
+        });
+        toolbar.Bind(IsEnabledProperty, new Binding("!" + nameof(vm.IsBusy)));
         toolbar.Padding = new Thickness(12, 8);
 
         // ---------- current line + context ----------
